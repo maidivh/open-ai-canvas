@@ -17,12 +17,15 @@ func TestMergedSchemaPreservesRecentPublishedHistories(t *testing.T) {
 	}{
 		{"development105", 105, 0, true},
 		{"development108", 108, 0, true},
+		{"development112", 112, 0, true},
 		{"main105", 105, 105, false},
 		{"main105_then_development108", 108, 105, true},
 		{"main106", 106, 106, false},
 		{"main107", 107, 107, false},
 		{"main108", 108, 108, false},
 		{"main109", 109, 109, false},
+		{"main110", 110, 110, false},
+		{"main111", 111, 111, false},
 	} {
 		t.Run(history.name, func(t *testing.T) {
 			db, err := Open(Config{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "merge.db")})
@@ -82,7 +85,7 @@ func TestMergedSchemaPreservesRecentPublishedHistories(t *testing.T) {
 				if err := RequireSchemaVersion(db); err != nil {
 					t.Fatal(err)
 				}
-				for _, table := range []any{&model.WalletOperation{}, &model.WantraceAsset{}, &model.MCPConnectionGrant{}, &model.AgentStorageUsage{}, &model.Team{}, &model.TeamMembership{}, &model.CreditTransfer{}} {
+				for _, table := range []any{&model.WalletOperation{}, &model.WantraceAsset{}, &model.MCPConnectionGrant{}, &model.AgentStorageUsage{}, &model.CloudAgentHistoryArchive{}, &model.Team{}, &model.TeamMembership{}, &model.CreditTransfer{}} {
 					if !db.Migrator().HasTable(table) {
 						t.Fatalf("missing %T", table)
 					}

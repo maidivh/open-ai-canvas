@@ -15,6 +15,11 @@ describe("wallet mode boundaries", () => {
     test("internal zero balance remains a real balance and retains local funding", () => {
         expect(getWalletAccess(internal, {}, false)).toMatchObject({ walletMode: "internal", availableMicrocredits: 0, localActionsAllowed: true });
     });
+    test("only the internal balance includes image and video credits", () => {
+        const account = { ...external.account, imageAvailableMicrocredits: 3_000_000, videoAvailableMicrocredits: 4_000_000 };
+        expect(getWalletAccess({ ...internal, account }, {}, false).availableMicrocredits).toBe(19_000_000);
+        expect(getWalletAccess({ ...external, account }, {}, false).availableMicrocredits).toBe(12_000_000);
+    });
     test("external wallet never enables local funding, even when the old credits flag is off", () => {
         expect(getWalletAccess(external, { walletMode: "external" }, false)).toMatchObject({ walletMode: "external", availableMicrocredits: 12_000_000, localActionsAllowed: false, rechargeUrl: external.rechargeUrl });
     });

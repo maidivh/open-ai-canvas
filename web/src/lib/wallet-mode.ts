@@ -1,4 +1,4 @@
-import type { WalletSettingsInput, WalletSummary } from "@/services/api/wallet";
+import { totalAvailableMicrocredits, type WalletSettingsInput, type WalletSummary } from "@/services/api/wallet";
 
 type WalletPublicSettings = Pick<WalletSummary, "walletMode" | "rechargeUrl">;
 
@@ -17,7 +17,7 @@ export function getWalletAccess(wallet: WalletSummary | null | undefined, settin
     return {
         walletMode,
         rechargeUrl: safeRechargeUrl(wallet?.rechargeUrl ?? settings.rechargeUrl),
-        availableMicrocredits: !failed && wallet ? wallet.account.availableMicrocredits : null,
+        availableMicrocredits: !failed && wallet ? (walletMode === "external" ? wallet.account.availableMicrocredits : totalAvailableMicrocredits(wallet.account)) : null,
         localActionsAllowed: !failed && Boolean(wallet) && walletMode === "internal",
     };
 }

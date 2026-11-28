@@ -297,6 +297,9 @@ export function WorkspaceWalletModal({
         if (next) setSelectedProductId(next.id);
     };
 
+    const account = localActionsAllowed ? wallet?.account : undefined;
+    const reserved = account ? account.reservedMicrocredits + (account.imageReservedMicrocredits || 0) + (account.videoReservedMicrocredits || 0) : 0;
+    const hasRestrictedCredits = Boolean(account && ((account.imageAvailableMicrocredits || 0) > 0 || (account.videoAvailableMicrocredits || 0) > 0));
     const totalPages = Math.max(1, Math.ceil((historyWallet?.total || 0) / 20));
 
     return (
@@ -317,7 +320,19 @@ export function WorkspaceWalletModal({
                                 <div className="workspace-wallet-balance">
                                     <span>{t("shell.account.availableCredits")}</span>
                                     <strong>{available === null ? (walletError ? "暂不可用" : "--") : formatCredits(available, external ? 0 : 6)}</strong>
-                                    <small>{external ? "来自小洞AI账户" : t("account.wallet.reserved", { amount: available !== null && wallet ? formatCredits(wallet.account.reservedMicrocredits, 6) : "--" })}</small>
+                                    <small>
+                                        {external
+                                            ? "来自小洞AI账户"
+                                            : hasRestrictedCredits && account
+                                              ? [
+                                                    `通用 ${formatCredits(account.availableMicrocredits, 6)}`,
+                                                    (account.imageAvailableMicrocredits || 0) > 0 ? `仅图片 ${formatCredits(account.imageAvailableMicrocredits || 0, 6)}` : null,
+                                                    (account.videoAvailableMicrocredits || 0) > 0 ? `仅视频 ${formatCredits(account.videoAvailableMicrocredits || 0, 6)}` : null,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")
+                                              : t("account.wallet.reserved", { amount: available !== null && account ? formatCredits(reserved, 6) : "--" })}
+                                    </small>
                                 </div>
                             ) : null}
                             <button type="button" className="workspace-wallet-balance is-storage" aria-label={t("account.wallet.viewStorage")} onClick={() => focusProducts("storage")}>

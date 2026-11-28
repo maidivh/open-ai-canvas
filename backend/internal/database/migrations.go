@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 112
+const CurrentSchemaVersion int64 = 114
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -398,6 +398,45 @@ var schemaMigrations = []migration{
 		}
 		return tx.Migrator().CreateIndex(&model.ChannelModel{}, "ProtocolRelease")
 	}},
+	{version: 113, name: "cloud_agent_history_archives", checksum: "sha256:cloud-agent-history-archives-v110-20261123", apply: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.CloudAgentExecution{}, &model.CloudAgentHistoryArchive{}); err != nil {
+			return err
+		}
+		return reconcileAgentStorageUsage(tx)
+	}},
+	{version: 114, name: "redeem_batch_limits_and_capability_pools", checksum: "sha256:redeem-batch-limits-and-capability-pools-v111-20261125", apply: migrateRedeemBatchLimitsAndCapabilityPools},
+}
+
+func migrateRedeemBatchLimitsAndCapabilityPools(tx *gorm.DB) error {
+	for _, change := range []struct {
+		entity  any
+		columns []string
+	}{
+		{&model.RedeemBatch{}, []string{"one_per_user", "allowed_capability"}},
+		{&model.CreditAccount{}, []string{"image_available_microcredits", "image_reserved_microcredits", "video_available_microcredits", "video_reserved_microcredits"}},
+		{&model.BillingOrder{}, []string{"image_reserved_microcredits", "video_reserved_microcredits", "image_actual_microcredits", "video_actual_microcredits"}},
+	} {
+		if !tx.Migrator().HasTable(change.entity) {
+			if err := tx.AutoMigrate(change.entity); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, column := range change.columns {
+			if !tx.Migrator().HasColumn(change.entity, column) {
+				if err := tx.Migrator().AddColumn(change.entity, column); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !tx.Migrator().HasTable(&model.RedeemCode{}) {
+		return tx.AutoMigrate(&model.RedeemCode{})
+	}
+	if !tx.Migrator().HasIndex(&model.RedeemCode{}, "idx_redeem_codes_batch_status_user") {
+		return tx.Migrator().CreateIndex(&model.RedeemCode{}, "idx_redeem_codes_batch_status_user")
+	}
+	return nil
 }
 
 func migrateAPILogGenerationContent(tx *gorm.DB) error {
@@ -1048,7 +1087,7 @@ func migrationsForDatabase(db *gorm.DB) ([]migration, error) {
 	}
 	// 已发布分支曾把共享钱包放在 58/61/73/78/79/93。93–95 在两条分支上也有不同身份。
 	var records []schemaMigration
-	if err := db.Where("version IN ? OR version BETWEEN 103 AND 109", []int64{58, 61, 73, 78, 79, 93, 94, 95}).Find(&records).Error; err != nil {
+	if err := db.Where("version IN ? OR version BETWEEN 103 AND 111", []int64{58, 61, 73, 78, 79, 93, 94, 95}).Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("读取分支迁移历史：%w", err)
 	}
 	walletVersion := int64(103)
@@ -1113,10 +1152,10 @@ func migrationsForDatabase(db *gorm.DB) ([]migration, error) {
 			plan[index].version = version
 		}
 	}
-	// 主线 103–109 在开发分支顺延三位。按主线发布顺序换位，保留既有记录，
+	// 主线 103–111 在开发分支顺延三位。按主线发布顺序换位，保留既有记录，
 	// 包括已从旧主线升级过一次、用 106–108 记录定制迁移的数据库。
 	for _, item := range schemaMigrations {
-		if item.version < 106 || item.version > 112 {
+		if item.version < 106 || item.version > 114 {
 			continue
 		}
 		upstreamVersion := item.version - 3

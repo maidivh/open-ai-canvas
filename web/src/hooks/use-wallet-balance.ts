@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { getWallet, type WalletSummary } from "@/services/api/wallet";
+import { getWallet, totalAvailableMicrocredits, type CreditAccount, type WalletSummary } from "@/services/api/wallet";
 import { refreshFeatureAvailability } from "@/services/feature-availability";
 import { useUserStore } from "@/stores/use-user-store";
 import { getTeamWallet } from "@/services/api/teams";
@@ -67,6 +67,7 @@ function subscribeWalletRefresh(queryClient: QueryClient, userId: string, sessio
 
 export type WalletSnapshot = {
     availableMicrocredits: number | null;
+    account: CreditAccount | null;
     policy: WalletSummary["policy"] | null;
     walletMode: "internal" | "external";
     rechargeUrl?: string;
@@ -88,13 +89,13 @@ export function useWalletBalance(userId?: string, enabled = true) {
             const features = await refreshFeatureAvailability(signal, { notifyWallet: false });
             signal.throwIfAborted();
             if (useUserStore.getState().sessionVersion !== sessionVersion) throw new DOMException("用户已切换", "AbortError");
-            if (!features.creditsEnabled) return { availableMicrocredits: null, policy: null, walletMode: features.walletMode || "internal", rechargeUrl: features.rechargeUrl };
+            if (!features.creditsEnabled) return { availableMicrocredits: null, account: null, policy: null, walletMode: features.walletMode || "internal", rechargeUrl: features.rechargeUrl };
             if (workspaceTeamId) {
                 const { myAccount } = await getTeamWallet(workspaceTeamId, signal);
                 signal.throwIfAborted();
                 if (useUserStore.getState().sessionVersion !== sessionVersion) throw new DOMException("用户已切换", "AbortError");
                 if (myAccount.teamId !== workspaceTeamId || myAccount.kind !== "team_member" || !myAccount.membershipId) throw new Error("团队积分账户与当前空间不一致");
-                return { availableMicrocredits: myAccount.availableMicrocredits, policy: null, walletMode: "internal" };
+                return { availableMicrocredits: myAccount.availableMicrocredits, account: null, policy: null, walletMode: "internal" };
             }
             const wallet = await getWallet(1, 1, "all", signal);
             signal.throwIfAborted();
@@ -108,7 +109,13 @@ export function useWalletBalance(userId?: string, enabled = true) {
             if (features.walletMode !== walletMode || features.rechargeUrl !== rechargeUrl) {
                 current.setFeatures({ ...current.features, walletMode, rechargeUrl, creditsEnabled: walletMode === "external" || features.creditsEnabled });
             }
-            return { availableMicrocredits: wallet.account.availableMicrocredits, policy: wallet.policy, walletMode, rechargeUrl };
+            return {
+                availableMicrocredits: walletMode === "external" ? wallet.account.availableMicrocredits : totalAvailableMicrocredits(wallet.account),
+                account: walletMode === "internal" ? wallet.account : null,
+                policy: wallet.policy,
+                walletMode,
+                rechargeUrl,
+            };
         },
         staleTime: WALLET_STALE_TIME_MS,
         refetchOnWindowFocus: false,
@@ -127,6 +134,7 @@ export function useWalletBalance(userId?: string, enabled = true) {
     const available = enabled && activeUserId && !query.isError && query.data?.walletMode === walletMode;
     return {
         availableMicrocredits: available ? (query.data?.availableMicrocredits ?? null) : null,
+        account: available ? (query.data?.account ?? null) : null,
         policy: available ? (query.data?.policy ?? null) : null,
         walletMode,
         rechargeUrl: workspaceTeamId ? undefined : (publicRechargeUrl ?? query.data?.rechargeUrl),

@@ -107,6 +107,10 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 	if errors.Is(err, repository.ErrBillingChargeLimit) {
 		return nil, BadAuthRequest("重试的模型、钱包或报价超出原授权，请重新报价后提交")
 	}
+	var poolErr *repository.InsufficientPoolCreditsError
+	if errors.As(err, &poolErr) {
+		return nil, BadAuthRequest(poolErr.Error())
+	}
 	if errors.Is(err, repository.ErrInsufficientCredits) {
 		return nil, BadAuthRequest(internalCreditsFailureMessage)
 	}
