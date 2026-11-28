@@ -146,11 +146,18 @@ test("request package releases retain old bytes and require a new version for ch
   const legacyDocs = join(source, "docs/interface.md");
   await writeFile(legacyDocs, (await readFile(legacyDocs, "utf8")).replaceAll("\n", "\r\n"));
   await chmod(legacyDocs, 0o755);
-  execFileSync("zip", ["-q", archive, "manifest.json", "README.md", "docs/interface.md"], { cwd: source });
+  const license = join(source, "LICENSE");
+  await writeFile(license, "Test license\r\n");
+  execFileSync("zip", ["-q", archive, "manifest.json", "README.md", "docs/interface.md", "LICENSE"], { cwd: source });
+  await writeFile(license, "Test license\n");
   await chmod(legacyDocs, 0o644);
   const original = await readFile(archive);
   build();
   assert.deepEqual(await readFile(archive), original);
+
+  await writeFile(license, "Different license\n");
+  assert.throws(build, /increment the plugin version/);
+  await writeFile(license, "Test license\n");
 
   const manifest = await json(manifestPath);
   manifest.contributes.providers[0].poll.path = "/updated/jobs";

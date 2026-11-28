@@ -16,7 +16,7 @@ function entries(root, dir = "", included) {
 
 function sameFile(path, left, right) {
   // Some old ZIPs marked manifests and Markdown executable. Only payload modes affect execution.
-  const documentation = path === "README.md" || path === "docs/interface.md";
+  const documentation = path === "README.md" || path === "docs/interface.md" || path === "LICENSE";
   if (!documentation && path !== "manifest.json" && (statSync(left).mode & 0o111) !== (statSync(right).mode & 0o111)) return false;
   const a = readFileSync(left);
   const b = readFileSync(right);
