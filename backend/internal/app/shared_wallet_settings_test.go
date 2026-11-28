@@ -15,6 +15,11 @@ func TestSharedWalletSpaceOverviewReadsExternalBalance(t *testing.T) {
 	if err := db.AutoMigrate(&model.Team{}, &model.TeamMembership{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&model.CreditAccount{}).Where("id = ?", model.PersonalCreditAccountID(user.ID)).Updates(map[string]any{
+		"image_available_microcredits": 7 * CreditScale, "video_reserved_microcredits": 3 * CreditScale,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	overview, err := s.MySpaceCreditOverview(user.ID)
 	if err != nil {
 		t.Fatal(err)
