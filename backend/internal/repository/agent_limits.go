@@ -144,12 +144,17 @@ func (r *Repository) changeAgentStoredBytes(userID string, delta int64) error {
 		if delta < 0 {
 			return fmt.Errorf("Agent storage accounting is inconsistent")
 		}
-		// Make room from old terminal runs before rejecting a new write. The
-		// current run is excluded by the age cutoff, so its checkpoint transaction
-		// cannot compact its own rows while they are still being assembled.
-		if _, compactErr := r.compactOldestCloudAgentHistoryLocked(userID, time.Now().Add(-time.Minute), delta); compactErr != nil {
-			return compactErr
-		} else {
+		if delta <= limit {
+			var usage model.AgentStorageUsage
+			if err := r.db.Select("stored_bytes").First(&usage, "user_id = ?", userID).Error; err != nil {
+				return err
+			}
+			// An administrator can lower the limit below the currently stored bytes.
+			required := usage.StoredBytes - (limit - delta)
+			scope := r.db.Where("user_id = ?", userID)
+			if err := r.compactOldestCloudAgentHistoryLocked(scope, time.Now().Add(-time.Minute), required, 32); err != nil {
+				return err
+			}
 			result = q.Updates(map[string]any{"stored_bytes": gorm.Expr("stored_bytes + ?", delta), "updated_at": time.Now()})
 			if result.Error != nil {
 				return result.Error
@@ -179,7 +184,7 @@ func (r *Repository) enforceGlobalAgentStorageLimit() error {
 	if total <= globalLimit {
 		return nil
 	}
-	if _, err := r.compactOldestCloudAgentHistoryGlobalLocked(time.Now().Add(-time.Minute), total-globalLimit); err != nil {
+	if err := r.compactOldestCloudAgentHistoryLocked(r.db, time.Now().Add(-time.Minute), total-globalLimit, 64); err != nil {
 		return err
 	}
 	if err := r.db.Model(&model.AgentStorageUsage{}).Select("COALESCE(SUM(stored_bytes), 0)").Scan(&total).Error; err != nil {

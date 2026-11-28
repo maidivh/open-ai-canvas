@@ -273,6 +273,13 @@ func protocolCapabilityMatches(metadata protocol.Metadata, capability protocol.C
 	return false
 }
 
+func parseProtocolCreate(ctx context.Context, adapter protocol.Adapter, request protocol.GenerationRequest, body []byte) (protocol.CreateResult, error) {
+	if parser, ok := adapter.(protocol.RequestAwareCreateParser); ok {
+		return parser.ParseCreateWithRequest(ctx, request, body)
+	}
+	return adapter.ParseCreate(ctx, body)
+}
+
 // finishDeclarativeTextCreate 执行声明式文本协议的创建请求并归一结果。
 // 文本任务的创建与最终结果在同一次请求完成：流式走 SSE 解析（executeProtocolCreateRequest
 // 内部处理），非流式走普通请求后按插件 response 映射解析。SSE 原始字节不能交给
@@ -287,12 +294,7 @@ func finishDeclarativeTextCreate(ctx context.Context, input canvasGenerationInpu
 	if streamedResult != nil {
 		return finishProtocolResult(ctx, input.Config, input.Mode, "", streamedResult, policy)
 	}
-	var created protocol.CreateResult
-	if parser, ok := adapter.(protocol.RequestAwareCreateParser); ok {
-		created, err = parser.ParseCreateWithRequest(ctx, request, data)
-	} else {
-		created, err = adapter.ParseCreate(ctx, data)
-	}
+	created, err := parseProtocolCreate(ctx, adapter, request, data)
 	if err != nil {
 		return nil, err
 	}

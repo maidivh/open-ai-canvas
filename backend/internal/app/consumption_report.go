@@ -245,9 +245,13 @@ func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*
 	for _, item := range top[:min(len(top), 5)] {
 		report.TopOrders = append(report.TopOrders, emailtpl.OrderLine{Time: item.at.Format("15:04"), Model: item.model, Kind: item.capability, Micro: item.micro})
 	}
-	if account, err := s.repo.CreditAccount(user.ID); err == nil {
-		report.AvailableMicro = account.AvailableMicrocredits
+	account, err := s.repo.CreditAccount(user.ID)
+	if err != nil {
+		return nil, err
 	}
+	report.AvailableMicro = account.AvailableMicrocredits
+	report.ImageAvailableMicro = account.ImageAvailableMicrocredits
+	report.VideoAvailableMicro = account.VideoAvailableMicrocredits
 	if base := publicSiteURL(); base != "" {
 		report.WalletURL = base + "/wallet"
 		report.SettingsURL = base + "/settings?tab=profile"

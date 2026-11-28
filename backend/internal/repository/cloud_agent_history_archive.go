@@ -197,66 +197,37 @@ func (r *Repository) CompactCloudAgentRun(userID, runID string) (int64, error) {
 	return released, err
 }
 
-func (r *Repository) compactOldestCloudAgentHistoryLocked(userID string, before time.Time, required int64) (int64, error) {
-	if required <= 0 {
-		return 0, nil
-	}
-	var runs []model.CloudAgentExecution
-	err := r.db.Where("user_id = ? AND history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", userID, []string{"completed", "failed", "cancelled", "rejected"}, before).
-		Order("updated_at ASC, id ASC").Limit(32).Find(&runs).Error
-	if err != nil {
-		return 0, err
-	}
-	var freed int64
-	for _, run := range runs {
-		amount, err := r.compactCloudAgentRunLocked(userID, run.ID)
-		if err != nil {
-			return freed, err
+func (r *Repository) compactOldestCloudAgentHistoryLocked(scope *gorm.DB, before time.Time, required int64, batchSize int) error {
+	query := scope.Model(&model.CloudAgentExecution{}).Select("id", "user_id").
+		Where("history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", []string{"completed", "failed", "cancelled", "rejected"}, before).
+		Order("updated_at ASC, id ASC").Limit(batchSize).Session(&gorm.Session{})
+	for required > 0 {
+		var runs []model.CloudAgentExecution
+		if err := query.Find(&runs).Error; err != nil {
+			return err
 		}
-		if amount == 0 {
-			continue
+		for _, run := range runs {
+			if err := r.ensureAgentStorageUsage(run.UserID); err != nil {
+				return err
+			}
+			amount, err := r.compactCloudAgentRunLocked(run.UserID, run.ID)
+			if err != nil {
+				return err
+			}
+			if err := r.decrementAgentStoredBytesLocked(run.UserID, amount); err != nil {
+				return err
+			}
+			required -= amount
+			if required <= 0 {
+				return nil
+			}
 		}
-		if err := r.decrementAgentStoredBytesLocked(userID, amount); err != nil {
-			return freed, err
-		}
-		freed += amount
-		if freed >= required {
+		// Processed runs leave the candidate set even when they contribute no bytes.
+		if len(runs) < batchSize {
 			break
 		}
 	}
-	return freed, nil
-}
-
-func (r *Repository) compactOldestCloudAgentHistoryGlobalLocked(before time.Time, required int64) (int64, error) {
-	if required <= 0 {
-		return 0, nil
-	}
-	var runs []model.CloudAgentExecution
-	if err := r.db.Where("history_compacted = false AND cleanup_pending = false AND status IN ? AND updated_at < ?", []string{"completed", "failed", "cancelled", "rejected"}, before).
-		Order("updated_at ASC, id ASC").Limit(64).Find(&runs).Error; err != nil {
-		return 0, err
-	}
-	var freed int64
-	for _, run := range runs {
-		if err := r.ensureAgentStorageUsage(run.UserID); err != nil {
-			return freed, err
-		}
-		amount, err := r.compactCloudAgentRunLocked(run.UserID, run.ID)
-		if err != nil {
-			return freed, err
-		}
-		if amount == 0 {
-			continue
-		}
-		if err := r.decrementAgentStoredBytesLocked(run.UserID, amount); err != nil {
-			return freed, err
-		}
-		freed += amount
-		if freed >= required {
-			break
-		}
-	}
-	return freed, nil
+	return nil
 }
 
 func (r *Repository) compactCloudAgentRunLocked(userID, runID string) (int64, error) {

@@ -10,6 +10,21 @@ import (
 	"yingce/backend/internal/model"
 )
 
+func TestSharedWalletBalanceRequiresLinkedIdentity(t *testing.T) {
+	s, db, upstream, user := newSharedWalletTest(t)
+	if err := db.Where("user_id = ?", user.ID).Delete(&model.UserIdentity{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Wallet(user, "all", 1, 1)
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden || !strings.Contains(appErr.Message, "小洞AI免登") {
+		t.Fatalf("expected actionable forbidden error, got %T: %v", err, err)
+	}
+	if len(upstream.calls) != 0 {
+		t.Fatal("unlinked wallet must not reach the upstream")
+	}
+}
+
 func TestSharedWalletSpaceOverviewReadsExternalBalance(t *testing.T) {
 	s, db, _, user := newSharedWalletTest(t)
 	if err := db.AutoMigrate(&model.Team{}, &model.TeamMembership{}); err != nil {

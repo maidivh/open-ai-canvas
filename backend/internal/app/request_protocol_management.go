@@ -219,7 +219,7 @@ func checkDeclarativeRequestProtocol(ctx context.Context, check RequestProtocolC
 	var output *protocol.Result
 	switch check.Phase {
 	case "create":
-		parsed, err := adapter.ParseCreate(ctx, check.Response)
+		parsed, err := parseProtocolCreate(ctx, adapter, check.Request, check.Response)
 		if err != nil {
 			return nil, BadAuthRequest("创建响应解析失败：" + err.Error())
 		}

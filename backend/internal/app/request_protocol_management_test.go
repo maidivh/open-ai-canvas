@@ -124,6 +124,63 @@ func TestRequestProtocolCheckUsesProductionMappings(t *testing.T) {
 	}
 }
 
+func TestRequestProtocolCheckAndPublishUseRequestIdempotencyKey(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "..", "plugin-packages", "coolhs-wan3-relay", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := requestProtocolTestService(t)
+	admin := &model.User{ID: "admin", Username: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	if err := svc.repo.Create(admin); err != nil {
+		t.Fatal(err)
+	}
+	check := RequestProtocolCheck{
+		Manifest: manifest,
+		Request: protocol.GenerationRequest{
+			Capability: protocol.CapabilityVideo,
+			Model:      "wan3.0-video-prime",
+			Extra:      map[string]any{"idempotencyKey": "sample-submission-id"},
+		},
+		Response: json.RawMessage(`{"wait":{"phase":"queued"}}`),
+		Phase:    "create",
+	}
+	t.Run("check_queued_receipt", func(t *testing.T) {
+		result, err := svc.AdminCheckRequestProtocol(t.Context(), admin, check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := result.Parsed.(protocol.CreateResult)
+		if parsed.Status != protocol.StatusPending || parsed.TaskID != "sample-submission-id" {
+			t.Fatalf("parsed queued receipt = %#v", parsed)
+		}
+	})
+	t.Run("publish_with_queued_receipt", func(t *testing.T) {
+		published, err := svc.AdminPublishRequestProtocol(t.Context(), admin, PublishRequestProtocolRequest{
+			ID: "sample-wan-relay", Check: check,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if published.ProviderID != "sample-wan-relay" || published.SHA256 == "" {
+			t.Fatalf("published relay = %#v", published)
+		}
+	})
+	t.Run("check_completed_video", func(t *testing.T) {
+		check := check
+		check.Phase = "poll"
+		check.TaskID = "sample-submission-id"
+		check.Response = json.RawMessage(`{"job":{"wait":{"phase":"done"},"videoUrl":"https://example.com/result.mp4"}}`)
+		result, err := svc.AdminCheckRequestProtocol(t.Context(), admin, check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := result.Parsed.(protocol.PollResult)
+		if parsed.Status != protocol.StatusSucceeded || parsed.Result == nil || len(parsed.Result.Videos) != 1 || parsed.Result.Videos[0].URL != "https://example.com/result.mp4" {
+			t.Fatalf("parsed completed video = %#v", parsed)
+		}
+	})
+}
+
 func TestRequestProtocolCheckBusinessPaths(t *testing.T) {
 	svc, _ := requestProtocolTestService(t)
 	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}

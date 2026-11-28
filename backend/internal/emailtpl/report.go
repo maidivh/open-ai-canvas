@@ -14,11 +14,13 @@ type ConsumptionReport struct {
 	Date        string // YYYY-MM-DD，东八区
 	WeekdayName string
 	// 当日净消费 = 消费 - 当日退回。
-	TotalMicro     int64
-	ConsumeMicro   int64
-	RefundMicro    int64
-	OrderCount     int
-	AvailableMicro int64
+	TotalMicro          int64
+	ConsumeMicro        int64
+	RefundMicro         int64
+	OrderCount          int
+	AvailableMicro      int64 // 通用可用积分
+	ImageAvailableMicro int64
+	VideoAvailableMicro int64
 	// PreviousDayMicro 为昨日净消费；Last7 为截至今日（含）的 7 天净消费，最早的一天在前。
 	PreviousDayMicro int64
 	Last7            []DayAmount
@@ -53,6 +55,7 @@ var sliceColors = []string{"#3b5bfd", "#7c5cff", "#16a3a3", "#f59e0b", "#ef5b7b"
 type reportView struct {
 	ConsumptionReport
 	Total, Consume, Refund, Available string
+	AvailablePools                    string
 	Delta                             string
 	DeltaTone                         string
 	AvgLabel                          string
@@ -113,7 +116,7 @@ const reportBodyHTML = `<table role="presentation" width="100%" cellpadding="0" 
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
 <td width="33%" valign="top" style="border-top:1px solid #2c2c33;padding-top:14px;"><div style="font-size:12px;line-height:18px;color:#8a8a94;">生成次数</div><div style="font-size:17px;line-height:26px;font-weight:600;color:#ffffff;">{{.OrderCount}}</div></td>
 <td width="34%" valign="top" style="border-top:1px solid #2c2c33;padding-top:14px;"><div style="font-size:12px;line-height:18px;color:#8a8a94;">失败退回</div><div style="font-size:17px;line-height:26px;font-weight:600;color:#ffffff;">{{.Refund}}</div></td>
-<td width="33%" valign="top" style="border-top:1px solid #2c2c33;padding-top:14px;"><div style="font-size:12px;line-height:18px;color:#8a8a94;">当前余额</div><div style="font-size:17px;line-height:26px;font-weight:600;color:#ffffff;">{{.Available}}</div></td>
+<td width="33%" valign="top" style="border-top:1px solid #2c2c33;padding-top:14px;"><div style="font-size:12px;line-height:18px;color:#8a8a94;">当前余额</div><div style="font-size:17px;line-height:26px;font-weight:600;color:#ffffff;">{{.Available}}</div>{{if .AvailablePools}}<div style="font-size:12px;line-height:18px;color:#a8a8b3;">{{.AvailablePools}}</div>{{end}}</td>
 </tr></table>
 </td></tr>
 </table>
@@ -238,6 +241,9 @@ func RenderConsumptionReport(report ConsumptionReport) (Rendered, error) {
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "%s 消费日报（%s）\n\n今日净消费：%s 积分（%s）\n生成次数：%d\n失败退回：%s 积分\n当前余额：%s 积分\n", report.Brand, report.Date, view.Total, view.Delta, report.OrderCount, view.Refund, view.Available)
+	if view.AvailablePools != "" {
+		text.WriteString(view.AvailablePools + "\n")
+	}
 	if len(view.CapRows) > 0 {
 		text.WriteString("\n消费构成：\n")
 		for _, row := range view.CapRows {
@@ -263,7 +269,11 @@ func buildReportView(report ConsumptionReport) reportView {
 	view.Total = FormatCredits(report.TotalMicro)
 	view.Consume = FormatCredits(report.ConsumeMicro)
 	view.Refund = FormatCredits(report.RefundMicro)
-	view.Available = FormatCredits(report.AvailableMicro)
+	available := report.AvailableMicro + report.ImageAvailableMicro + report.VideoAvailableMicro
+	view.Available = FormatCredits(available)
+	if report.ImageAvailableMicro > 0 || report.VideoAvailableMicro > 0 {
+		view.AvailablePools = fmt.Sprintf("通用 %s · 仅图片 %s · 仅视频 %s", FormatCredits(report.AvailableMicro), FormatCredits(report.ImageAvailableMicro), FormatCredits(report.VideoAvailableMicro))
+	}
 
 	var weekSum int64
 	activeDays := 0
@@ -358,7 +368,7 @@ func buildReportView(report ConsumptionReport) reportView {
 		view.Orders = append(view.Orders, orderRow{Time: order.Time, Model: order.Model, Kind: order.Kind, Value: FormatCredits(order.Micro)})
 	}
 
-	if avg > 0 && report.AvailableMicro > 0 {
+	if avg > 0 && report.AvailableMicro > 0 && view.AvailablePools == "" {
 		days := float64(report.AvailableMicro) / float64(avg)
 		if days < 1000 {
 			view.Runway = fmt.Sprintf("%.0f", math.Floor(days))
@@ -423,7 +433,7 @@ func reportInsights(report ConsumptionReport, view reportView, avg int64, active
 	}
 	if view.Runway != "" {
 		lines = append(lines, fmt.Sprintf("按近 7 日日均估算，当前余额约可使用 %s 天。", view.Runway))
-	} else if report.AvailableMicro <= 0 {
+	} else if report.AvailableMicro <= 0 && view.AvailablePools == "" {
 		lines = append(lines, "当前可用余额已用完，充值后可继续生成。")
 	}
 	if activeDays >= 7 {

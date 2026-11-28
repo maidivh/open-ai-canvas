@@ -112,10 +112,7 @@ func withProtocolHTTPReceipt(ctx context.Context, receipt *protocolHTTPReceipt) 
 
 func submitProtocolMediaTask(ctx context.Context, input canvasGenerationInput, adapter protocol.Adapter, request protocol.GenerationRequest, spec protocol.RequestSpec) (protocol.CreateResult, error) {
 	receipt := protocolHTTPReceipt{parse: func(body []byte) (protocol.CreateResult, error) {
-		if parser, ok := adapter.(protocol.RequestAwareCreateParser); ok {
-			return parser.ParseCreateWithRequest(ctx, request, body)
-		}
-		return adapter.ParseCreate(ctx, body)
+		return parseProtocolCreate(ctx, adapter, request, body)
 	}}
 	if adapter.Metadata().Poll != "" {
 		ctx = withProtocolHTTPReceipt(ctx, &receipt)

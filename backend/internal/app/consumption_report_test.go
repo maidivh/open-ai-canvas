@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/auth"
+	"yingce/backend/internal/emailtpl"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
@@ -14,6 +15,45 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestConsumptionReportShowsRestrictedBalances(t *testing.T) {
+	svc, db, _ := newConsumptionReportTestService(t)
+	user := model.User{ID: "restricted", Username: "restricted"}
+	account := model.CreditAccount{
+		UserID:                     user.ID,
+		ImageAvailableMicrocredits: 7 * CreditScale,
+		VideoAvailableMicrocredits: 2 * CreditScale,
+		VideoReservedMicrocredits:  5 * CreditScale,
+	}
+	if err := db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 11, 6, 0, 0, 0, 0, consumptionReportLocation)
+	entry := model.CreditLedgerEntry{ID: "image-consumption", UserID: user.ID, Type: model.CreditLedgerConsume, AmountMicrocredits: -CreditScale, CreatedAt: day.Add(time.Hour)}
+	if err := db.Create(&entry).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.buildConsumptionReport(user, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := emailtpl.RenderConsumptionReport(*report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rendered.Text, "当前余额：9 积分") {
+		t.Fatalf("available balance excludes restricted credits: %s", rendered.Text)
+	}
+	for _, body := range []string{rendered.Text, rendered.HTML} {
+		if !strings.Contains(body, "通用 0") || !strings.Contains(body, "仅图片 7") || !strings.Contains(body, "仅视频 2") {
+			t.Fatal("report must show each available credit pool")
+		}
+		if strings.Contains(body, "当前可用余额已用完") || strings.Contains(body, "当前余额约可使用") {
+			t.Fatal("restricted balances must not produce a depleted-balance warning or general spending forecast")
+		}
+	}
+}
 
 type reportMail struct{ recipient, subject, body string }
 

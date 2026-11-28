@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
@@ -25,6 +27,8 @@ type tableMigration struct {
 	name string
 	run  func(source *gorm.DB, target *gorm.DB, copyRows bool) (int, error)
 }
+
+const postgresOfflineMigrationLockID int64 = 73123910420261128
 
 func main() {
 	sourcePath := strings.TrimSpace(os.Getenv("SQLITE_SOURCE_PATH"))
@@ -55,6 +59,9 @@ func main() {
 
 	// PostgreSQL 的 DDL 参与事务；任一表复制或核对失败都会回滚整个新库结构。
 	if err := target.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", postgresOfflineMigrationLockID).Error; err != nil {
+			return fmt.Errorf("获取离线迁移锁：%w", err)
+		}
 		tableNames, err := publicTableNames(tx)
 		if err != nil {
 			return err
@@ -64,8 +71,13 @@ func main() {
 			if err := database.MigrateSchema(tx); err != nil {
 				return fmt.Errorf("创建目标表结构：%w", err)
 			}
-		} else if err := validateTargetTableNames(tableNames); err != nil {
-			return err
+		} else {
+			if err := validateTargetTableNames(tableNames); err != nil {
+				return err
+			}
+			if err := database.RequireSchemaVersion(tx); err != nil {
+				return fmt.Errorf("核对目标数据库迁移记录：%w", err)
+			}
 		}
 
 		total := 0
@@ -78,15 +90,18 @@ func main() {
 			log.Printf("已迁移并核对 %s：%d 行", migration.name, count)
 		}
 		if copyRows {
+			if err := database.ReconcilePrefixedIDSequences(tx); err != nil {
+				return fmt.Errorf("校准可读 ID 序列：%w", err)
+			}
+			if err := synchronizeSerialSequences(source, tx); err != nil {
+				return err
+			}
 			log.Printf("全量迁移核对完成：%d 张表，%d 行", len(migrations()), total)
 		} else {
 			log.Printf("目标库已有完整迁移结果，未重复写入：%d 张表，%d 行", len(migrations()), total)
 		}
-		if err := database.ReconcilePrefixedIDSequences(tx); err != nil {
-			return fmt.Errorf("校准可读 ID 序列：%w", err)
-		}
 		return nil
-	}); err != nil {
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted}); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -113,12 +128,12 @@ func publicTableNames(db *gorm.DB) ([]string, error) {
 	return names, err
 }
 
-// validateTargetTableNames compares the existing PostgreSQL schema against the
-// same business-table list used by Models() and migrations().
-// schema_migrations is created by database.MigrateSchema and is intentionally
-// not part of the row-copy list, so it is allowed as the only system table.
+// Both migration ledgers belong to the destination schema and are not copied.
 func validateTargetTableNames(actual []string) error {
-	expected := make(map[string]struct{}, len(migrations()))
+	expected := map[string]struct{}{
+		"schema_migrations":        {},
+		"yingce_schema_migrations": {},
+	}
 	for _, migration := range migrations() {
 		expected[migration.name] = struct{}{}
 	}
@@ -135,9 +150,6 @@ func validateTargetTableNames(actual []string) error {
 	}
 	extra := make([]string, 0)
 	for name := range actualSet {
-		if name == "schema_migrations" {
-			continue
-		}
 		if _, ok := expected[name]; !ok {
 			extra = append(extra, name)
 		}
@@ -159,7 +171,7 @@ func migrateTable[T any](name string) tableMigration {
 				return 0, err
 			}
 			var sourceRows []T
-			if err := source.Order(primaryKey).Find(&sourceRows).Error; err != nil {
+			if err := source.Unscoped().Order(primaryKey).Find(&sourceRows).Error; err != nil {
 				return 0, err
 			}
 			if err := validateExplicitStringLengths(source, name, sourceRows); err != nil {
@@ -172,7 +184,7 @@ func migrateTable[T any](name string) tableMigration {
 			}
 
 			var targetRows []T
-			if err := target.Order(primaryKey).Find(&targetRows).Error; err != nil {
+			if err := target.Unscoped().Order(primaryKey).Find(&targetRows).Error; err != nil {
 				return 0, err
 			}
 			if !equivalent(reflect.ValueOf(sourceRows), reflect.ValueOf(targetRows)) {
@@ -181,6 +193,82 @@ func migrateTable[T any](name string) tableMigration {
 			return len(sourceRows), nil
 		},
 	}
+}
+
+func migrateSeededTable[T any](name string) tableMigration {
+	migration := migrateTable[T](name)
+	copyAndVerify := migration.run
+	migration.run = func(source, target *gorm.DB, copyRows bool) (int, error) {
+		if copyRows {
+			// Only a newly initialized target can contain replaceable bootstrap rows.
+			if err := target.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(new(T)).Error; err != nil {
+				return 0, err
+			}
+		}
+		return copyAndVerify(source, target, copyRows)
+	}
+	return migration
+}
+
+func migrateIDSequences(source, target *gorm.DB, copyRows bool) (int, error) {
+	var sourceRows []model.IDSequence
+	if err := source.Find(&sourceRows).Error; err != nil {
+		return 0, err
+	}
+	if err := validateExplicitStringLengths(source, "id_sequences", sourceRows); err != nil {
+		return 0, err
+	}
+	if copyRows && len(sourceRows) > 0 {
+		// MigrateSchema seeds readable-ID counters in the empty target schema.
+		if err := target.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		}).CreateInBatches(&sourceRows, 100).Error; err != nil {
+			return 0, err
+		}
+	}
+
+	var targetRows []model.IDSequence
+	if err := target.Find(&targetRows).Error; err != nil {
+		return 0, err
+	}
+	targetValues := make(map[string]int64, len(targetRows))
+	for _, row := range targetRows {
+		targetValues[row.Name] = row.Value
+	}
+	// Reconciliation can advance a counter past its stored value in SQLite.
+	for _, row := range sourceRows {
+		if value, ok := targetValues[row.Name]; !ok || value < row.Value {
+			return 0, fmt.Errorf("目标序列 %s 缺失或低于源库高水位 %d", row.Name, row.Value)
+		}
+	}
+	return len(sourceRows), nil
+}
+
+func synchronizeSerialSequences(source, target *gorm.DB) error {
+	for _, table := range []string{"tools", "tool_favorites", "channel_protocol_selections"} {
+		var sourceSequence, maxCopiedID int64
+		if err := source.Raw("SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = ?", table).Scan(&sourceSequence).Error; err != nil {
+			return fmt.Errorf("读取 SQLite 自增序列 %s：%w", table, err)
+		}
+		if err := target.Table(table).Select("COALESCE(MAX(id), 0)").Scan(&maxCopiedID).Error; err != nil {
+			return fmt.Errorf("读取 PostgreSQL 自增主键 %s：%w", table, err)
+		}
+		highWaterMark := max(sourceSequence, maxCopiedID)
+		if highWaterMark < 1 {
+			continue
+		}
+		// Explicit IDs do not advance PostgreSQL sequences. SQLite may also
+		// reserve IDs higher than the current maximum after a row was deleted.
+		var applied int64
+		if err := target.Raw("SELECT setval(pg_get_serial_sequence(?, 'id'), ?, true)", table, highWaterMark).Scan(&applied).Error; err != nil {
+			return fmt.Errorf("校准 PostgreSQL 自增序列 %s：%w", table, err)
+		}
+		if applied != highWaterMark {
+			return fmt.Errorf("PostgreSQL 缺少 %s.id 的自增序列", table)
+		}
+	}
+	return nil
 }
 
 // validateExplicitStringLengths catches values that SQLite accepts but
@@ -341,8 +429,9 @@ func equivalent(left reflect.Value, right reflect.Value) bool {
 }
 
 func verifyMigrationCoverage(db *gorm.DB) error {
-	expected := make(map[string]struct{}, len(database.Models()))
-	for _, value := range database.Models() {
+	models := migrationModels()
+	expected := make(map[string]struct{}, len(models))
+	for _, value := range models {
 		statement := &gorm.Statement{DB: db}
 		if err := statement.Parse(value); err != nil {
 			return err
@@ -363,6 +452,20 @@ func verifyMigrationCoverage(db *gorm.DB) error {
 		return fmt.Errorf("迁移清单缺少表：%s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+func migrationModels() []any {
+	// These tables are active but created outside the baseline model list.
+	return append(database.Models(),
+		&model.SkillCurationSetting{},
+		&model.SkillCurationRoot{},
+		&model.SkillCurationCategory{},
+		&model.SkillCurationRootAssignment{},
+		&model.SkillCurationAssignment{},
+		&model.OfficialAsset{},
+		&model.OfficialAssetImport{},
+		&model.OfficialAssetRecommendation{},
+	)
 }
 
 func migrations() []tableMigration {
@@ -402,14 +505,14 @@ func migrations() []tableMigration {
 		migrateTable[model.ChannelModelPriceTier]("channel_model_price_tiers"),
 		migrateTable[model.ChannelCatalogSnapshot]("channel_catalog_snapshots"),
 		migrateTable[model.ChannelProtocolSelection]("channel_protocol_selections"),
-		migrateTable[model.IDSequence]("id_sequences"),
+		{name: "id_sequences", run: migrateIDSequences},
 		migrateTable[model.LogicalModel]("logical_models"),
 		migrateTable[model.LogicalModelRevision]("logical_model_revisions"),
 		migrateTable[model.LogicalModelRoute]("logical_model_routes"),
 		migrateTable[model.RouteAttempt]("route_attempts"),
 		migrateTable[model.ApiCallLog]("api_call_logs"),
 		migrateTable[model.SiteTrafficEvent]("site_traffic_events"),
-		migrateTable[model.MCPServerTemplate]("mcp_server_templates"),
+		migrateSeededTable[model.MCPServerTemplate]("mcp_server_templates"),
 		migrateTable[model.MCPConnection]("mcp_connections"),
 		migrateTable[model.MCPConnectionGrant]("mcp_connection_grants"),
 		migrateTable[model.MCPToolExecution]("mcp_tool_executions"),
@@ -451,6 +554,11 @@ func migrations() []tableMigration {
 		migrateTable[model.UploadReservation]("upload_reservations"),
 		migrateTable[model.Skill]("skills"),
 		migrateTable[model.SkillLibraryCategory]("skill_library_categories"),
+		migrateSeededTable[model.SkillCurationSetting]("skill_curation_settings"),
+		migrateSeededTable[model.SkillCurationRoot]("skill_curation_roots"),
+		migrateTable[model.SkillCurationCategory]("skill_curation_categories"),
+		migrateTable[model.SkillCurationRootAssignment]("skill_curation_root_assignments"),
+		migrateTable[model.SkillCurationAssignment]("skill_curation_assignments"),
 		migrateTable[model.SkillVersion]("skill_versions"),
 		migrateTable[model.SkillFile]("skill_files"),
 		migrateTable[model.UserSkillState]("user_skill_states"),
@@ -461,6 +569,9 @@ func migrations() []tableMigration {
 		migrateTable[model.ResourceOffloadJob]("resource_offload_jobs"),
 		migrateTable[model.AnnouncementImageDraft]("announcement_image_drafts"),
 		migrateTable[model.Asset]("assets"),
+		migrateTable[model.OfficialAsset]("official_assets"),
+		migrateTable[model.OfficialAssetImport]("official_asset_imports"),
+		migrateTable[model.OfficialAssetRecommendation]("official_asset_recommendations"),
 		migrateTable[model.AssetFolder]("asset_folders"),
 		migrateTable[model.ProjectAssetLink]("project_asset_links"),
 		migrateTable[model.ProjectAssetFolder]("project_asset_folders"),

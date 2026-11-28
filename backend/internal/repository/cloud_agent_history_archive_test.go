@@ -1,10 +1,14 @@
 package repository
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 )
 
@@ -111,6 +115,126 @@ func TestCompactCloudAgentRunPreservesArchiveReadsAndWindow(t *testing.T) {
 	used, err := repo.AgentStoredBytes("user")
 	if err != nil || used != 0 {
 		t.Fatalf("stored bytes after compact=%d err=%v", used, err)
+	}
+}
+
+func TestAgentHistoryQuotaArchivesAcrossPages(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			testAgentHistoryQuotaArchivesAcrossPages(t, driver)
+		})
+	}
+}
+
+func testAgentHistoryQuotaArchivesAcrossPages(t *testing.T, driver string) {
+	const mib = 1 << 20
+	const growth = 128 << 10
+	const writerID = "writer"
+	for _, tc := range []struct {
+		name         string
+		policy       string
+		ownerID      string
+		storedBytes  int64
+		emptyRuns    int
+		reclaimSizes []int
+	}{
+		{"account", `{"resource":{"agentHistoryMB":1,"agentHistoryGlobalMB":4}}`, writerID, mib, 32, []int{2 * growth}},
+		{"global", `{"resource":{"agentHistoryMB":4,"agentHistoryGlobalMB":1}}`, "other-user", mib, 64, []int{2 * growth}},
+		{"lowered-account-limit", `{"resource":{"agentHistoryMB":1,"agentHistoryGlobalMB":4}}`, writerID, mib + growth, 0, []int{growth, growth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, observer := agentLifecycleRepositories(t, driver)
+			if err := repo.db.Create(&model.SystemSetting{Key: model.RuntimePolicySettingKey, ValueJSON: tc.policy}).Error; err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			addRun := func(id, status, state string, updatedAt time.Time) {
+				t.Helper()
+				run := model.CloudAgentExecution{ID: id, UserID: tc.ownerID, Status: status, StateJSON: state, UpdatedAt: updatedAt}
+				if err := repo.db.Create(&run).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range tc.emptyRuns {
+				addRun(fmt.Sprintf("empty-%02d", i), "completed", "", old)
+			}
+			var reclaimable int64
+			for i, size := range tc.reclaimSizes {
+				addRun(fmt.Sprintf("target-%d", i), "completed", strings.Repeat(" ", size-2)+"{}", old)
+				reclaimable += int64(size)
+			}
+			addRun("untouched", "completed", "{}", old)
+			addRun("running", "running", strings.Repeat(" ", int(tc.storedBytes-reclaimable)-4)+"{}", old)
+			if err := repo.db.Create(&model.AgentStorageUsage{UserID: tc.ownerID, StoredBytes: tc.storedBytes}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			assertStoredBytes := func(userID string, want int64) {
+				t.Helper()
+				accounted, err := observer.AgentStoredBytes(userID)
+				if err != nil || accounted != want {
+					t.Fatalf("%s accounted bytes = %d, want %d, error = %v", userID, accounted, want, err)
+				}
+				measured, err := observer.agentPayloadBytes(userID)
+				if err != nil || measured != want {
+					t.Fatalf("%s hot payload bytes = %d, want %d, error = %v", userID, measured, want, err)
+				}
+			}
+			assertArchives := func(want int64) {
+				t.Helper()
+				for _, table := range []struct {
+					model any
+					where string
+				}{
+					{&model.CloudAgentHistoryArchive{}, "1 = 1"},
+					{&model.CloudAgentExecution{}, "history_compacted = true"},
+				} {
+					var count int64
+					if err := observer.db.Model(table.model).Where(table.where).Count(&count).Error; err != nil || count != want {
+						t.Fatalf("%T archive count = %d, want %d, error = %v", table.model, count, want, err)
+					}
+				}
+			}
+
+			session := &model.CloudAgentPiSession{RunID: "new-session", UserID: writerID, SessionJSONL: strings.Repeat("x", 4*growth)}
+			err := repo.SaveCloudAgentPiSession(session, 0)
+			var quotaErr *kernel.AppError
+			if !errors.As(err, &quotaErr) || quotaErr.Reason != kernel.ReasonAgentHistoryCapacityExceeded {
+				t.Fatalf("insufficient reclaimable history: %v", err)
+			}
+			assertArchives(0)
+			assertStoredBytes(tc.ownerID, tc.storedBytes)
+			if tc.ownerID != writerID {
+				assertStoredBytes(writerID, 0)
+			}
+			if _, err := observer.CloudAgentPiSession(writerID, session.RunID); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("failed write left a session: %v", err)
+			}
+
+			session.SessionJSONL = strings.Repeat("x", growth)
+			if err := repo.SaveCloudAgentPiSession(session, 0); err != nil {
+				t.Fatalf("write with reclaimable history: %v", err)
+			}
+			assertArchives(int64(tc.emptyRuns + len(tc.reclaimSizes)))
+			ownerBytes := tc.storedBytes - reclaimable
+			if tc.ownerID == writerID {
+				ownerBytes += growth
+			} else {
+				assertStoredBytes(writerID, growth)
+			}
+			assertStoredBytes(tc.ownerID, ownerBytes)
+
+			stored, err := observer.CloudAgentPiSession(writerID, session.RunID)
+			if err != nil || stored.SessionJSONL != session.SessionJSONL {
+				t.Fatalf("new session read failed: %v", err)
+			}
+			for i, size := range tc.reclaimSizes {
+				run, err := observer.CloudAgent(tc.ownerID, fmt.Sprintf("target-%d", i))
+				if err != nil || !run.HistoryCompacted || run.StateJSON != strings.Repeat(" ", size-2)+"{}" {
+					t.Fatalf("archived run %d did not retain state: %v", i, err)
+				}
+			}
+		})
 	}
 }
 

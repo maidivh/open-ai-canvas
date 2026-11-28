@@ -18,7 +18,10 @@ import (
 
 const walletScale int64 = 1000000
 
-var ErrSharedWalletProbeMemberNotFound = errors.New("未找到匹配的共享钱包SSO会员")
+var (
+	ErrSharedWalletProbeMemberNotFound = errors.New("未找到匹配的共享钱包SSO会员")
+	ErrSharedWalletIdentityRequired    = errors.New("请从小洞AI免登后使用共享积分")
+)
 
 func WalletPoints(micro int64) (int64, error) {
 	if micro < 0 || micro > 99999999*walletScale {
@@ -134,7 +137,7 @@ func (r *Repository) SharedWalletMember(userID string, cfg model.SharedWalletSet
 		memberID = id
 	}
 	if memberID == 0 {
-		return 0, errors.New("请从小洞AI免登后使用共享积分")
+		return 0, ErrSharedWalletIdentityRequired
 	}
 	return memberID, nil
 }

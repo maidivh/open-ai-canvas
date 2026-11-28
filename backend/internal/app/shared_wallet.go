@@ -371,6 +371,9 @@ func (s *Service) walletRequest(ctx context.Context, cfg model.SharedWalletSetti
 
 func (s *Service) externalWalletBalance(userID string, cfg model.SharedWalletSettings) (int64, error) {
 	member, err := s.repo.SharedWalletMember(userID, cfg)
+	if errors.Is(err, repository.ErrSharedWalletIdentityRequired) {
+		return 0, Forbidden(err.Error())
+	}
 	if err != nil {
 		return 0, err
 	}
