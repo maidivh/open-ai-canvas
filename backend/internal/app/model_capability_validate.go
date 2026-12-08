@@ -180,8 +180,10 @@ func validateVideoCapabilityConfig(value *VideoCapabilityConfig) error {
 	if limit := value.References.MaxTotalAudioDuration; limit != nil && (*limit < 0 || int64(*limit) > math.MaxInt64/1000) {
 		return BadAuthRequest("参考音频总时长上限无效")
 	}
-	if err := validateVideoDuration(value.Duration); err != nil {
-		return err
+	if videoDurationSupported(value) {
+		if err := validateVideoDuration(value.Duration); err != nil {
+			return err
+		}
 	}
 	if len(value.Ratios) == 0 {
 		if strings.TrimSpace(value.DefaultRatio) != "" {
@@ -431,6 +433,13 @@ func validateVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInp
 	if profile == nil {
 		return BadAuthRequest("当前视频模型能力参数无效")
 	}
+	if draft, _ := input.Metadata["videoDraft"].(bool); draft || metadataString(input.Metadata, "videoDraftProviderTaskId") != "" {
+		return validateVideoDraftTask(profile, input, draft)
+	}
+	return validateRegularVideoTask(profile, input)
+}
+
+func validateRegularVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInput) error {
 	if err := validateModelPromptLength("视频", input.Prompt, profile.References.PromptMaxChars); err != nil {
 		return err
 	}
@@ -451,7 +460,7 @@ func validateVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInp
 	if len(input.ReferenceAudios) > profile.References.MaxAudios {
 		return newModelCapabilityArgumentError("referenceNodeIds", "item_count", BadAuthRequest(fmt.Sprintf("参考音频最多支持 %d 段", profile.References.MaxAudios)))
 	}
-	if model.IsVolcengineArkVideoProtocol(model.ChannelInterfaceType(input.Config.InterfaceType)) && len(input.ReferenceAudios) > 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
+	if iface := model.ChannelInterfaceType(input.Config.InterfaceType); model.IsVolcengineArkVideoProtocol(iface) && iface != model.ChannelInterfaceVolcengineArkSeedance25 && len(input.ReferenceAudios) > 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
 		return newModelCapabilityArgumentError("referenceNodeIds", "invalid_combination", BadAuthRequest("火山方舟全模态参考不支持纯音频或文本+音频，请同时添加参考图片或参考视频"))
 	}
 	if len(input.ReferenceImages) < profile.References.MinImages {
@@ -480,19 +489,25 @@ func validateVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInp
 			return newModelCapabilityArgumentError("referenceNodeIds", "unsupported_value", BadAuthRequest(fmt.Sprintf("参考音频总时长不能超过 %d 秒", *profile.References.MaxTotalAudioDuration)))
 		}
 	}
-	seconds, err := strconv.Atoi(strings.TrimSpace(input.Config.VideoSeconds))
-	if err != nil {
-		return newModelCapabilityArgumentError("durationSeconds", "unsupported_value", BadAuthRequest(fmt.Sprintf("视频时长不在当前模型支持范围内（%s）", videoDurationAllowedLabel(profile.Duration))))
-	}
-	if !videoDurationAllowed(profile.Duration, seconds) {
-		return newModelCapabilityArgumentError("durationSeconds", "unsupported_value", BadAuthRequest(fmt.Sprintf("视频时长 %d 秒不在当前模型支持范围内（%s）", seconds, videoDurationAllowedLabel(profile.Duration))))
+	if videoDurationSupported(profile) {
+		seconds, err := strconv.Atoi(strings.TrimSpace(input.Config.VideoSeconds))
+		if err != nil {
+			return newModelCapabilityArgumentError("durationSeconds", "unsupported_value", BadAuthRequest(fmt.Sprintf("视频时长不在当前模型支持范围内（%s）", videoDurationAllowedLabel(profile.Duration)))).withAllowed(profile.Duration.allowedValues())
+		}
+		if !videoDurationAllowed(profile.Duration, seconds) {
+			return newModelCapabilityArgumentError("durationSeconds", "unsupported_value", BadAuthRequest(fmt.Sprintf("视频时长 %d 秒不在当前模型支持范围内（%s）", seconds, videoDurationAllowedLabel(profile.Duration)))).withAllowed(profile.Duration.allowedValues())
+		}
 	}
 	limit, hasLimit := profile.ModeLimits[operation]
 	if input.Config.Size != "" && (!hasLimit || len(limit.Ratios) > 0) && (!videoRatioAllowed(profile.Ratios, input.Config.Size) || hasLimit && !containsCapabilityString(limit.Ratios, input.Config.Size)) {
-		return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("画面比例不在当前模型支持范围内"))
+		allowed := profile.Ratios
+		if hasLimit {
+			allowed = limit.Ratios
+		}
+		return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("画面比例不在当前模型支持范围内")).withAllowed(allowed)
 	}
 	if len(profile.Resolutions) > 0 && !isAutomaticVideoResolution(input.Config.VQuality) && videoResolutionNameRequest(profile, input.Config.VQuality) == "" {
-		return newModelCapabilityArgumentError("quality", "unsupported_value", BadAuthRequest("输出分辨率不在当前模型支持范围内"))
+		return newModelCapabilityArgumentError("quality", "unsupported_value", BadAuthRequest("输出分辨率不在当前模型支持范围内")).withAllowed(profile.Resolutions)
 	}
 	if !containsCapabilityString(profile.Operations, operation) {
 		return newModelCapabilityArgumentError("logicalModelId", "unsupported_value", BadAuthRequest("当前视频模型不支持该生成模式"))
@@ -542,7 +557,7 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	quality := strings.TrimSpace(input.Config.Quality)
 	resolution := strings.TrimSpace(input.Config.ImageResolution)
 	if profile.Resolution.Supported && resolution != "" && !strings.EqualFold(resolution, "auto") && !strings.EqualFold(resolution, "any") && !containsCapabilityString(profile.Resolution.Values, resolution) {
-		return newModelCapabilityArgumentError("imageResolution", "unsupported_value", BadAuthRequest("图片分辨率不在当前模型支持范围内"))
+		return newModelCapabilityArgumentError("imageResolution", "unsupported_value", BadAuthRequest("图片分辨率不在当前模型支持范围内")).withAllowed(profile.Resolution.Values)
 	}
 	selectionTier := quality
 	if profile.Resolution.Supported {
@@ -553,7 +568,7 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	resolvedRatio := imageSizeRatioForDeclaredPreset(profile, input.Config.Size, qualityForImageValidation(selectionTier, profile.Resolution.Default))
 	if profile.Size.Parameter != "none" && !profile.Size.AllowCustom && strings.TrimSpace(input.Config.Size) != "" &&
 		!containsCapabilityString(profile.Size.Values, input.Config.Size) && resolvedRatio == "" {
-		return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("图片尺寸不在当前模型支持范围内"))
+		return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("图片尺寸不在当前模型支持范围内")).withAllowed(profile.Size.Values)
 	}
 	if profile.Parameters == nil && profile.Size.Parameter == "size" && profile.Size.AllowCustom && strings.HasPrefix(modelName, "gpt-image-2") && !containsCapabilityString(profile.Size.Values, input.Config.Size) {
 		if err := validateGPTImage2CustomSize(input.Config.Size); err != nil {
@@ -561,7 +576,7 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 		}
 	}
 	if profile.Quality.Supported && len(profile.Quality.Values) > 0 && quality != "" && !strings.EqualFold(quality, "auto") && !strings.EqualFold(quality, "any") && !containsCapabilityString(profile.Quality.Values, quality) {
-		return newModelCapabilityArgumentError("quality", "unsupported_value", BadAuthRequest("图片质量不在当前模型支持范围内"))
+		return newModelCapabilityArgumentError("quality", "unsupported_value", BadAuthRequest("图片质量不在当前模型支持范围内")).withAllowed(profile.Quality.Values)
 	}
 	if err := validateImagePresetSelection(profile, qualityForImageValidation(selectionTier, firstNonEmpty(profile.Resolution.Default, profile.Quality.Default)), firstNonEmpty(resolvedRatio, input.Config.Size, profile.Size.Default)); err != nil {
 		return err
@@ -611,12 +626,17 @@ func validateImagePresetSelection(profile *ImageCapabilityConfig, quality, ratio
 	if tier == "" {
 		return nil
 	}
+	var allowed []string
 	for _, preset := range profile.Size.Presets {
-		if preset.Tier == tier && preset.Ratio == ratio {
+		if preset.Tier != tier {
+			continue
+		}
+		if preset.Ratio == ratio {
 			return nil
 		}
+		allowed = append(allowed, preset.Ratio)
 	}
-	return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("当前分辨率不支持所选图片宽高比"))
+	return newModelCapabilityArgumentError("size", "unsupported_value", BadAuthRequest("当前分辨率不支持所选图片宽高比")).withAllowed(allowed)
 }
 
 func imageSizeValueForDeclaredPreset(profile *ImageCapabilityConfig, size string, quality string) string {
@@ -1074,6 +1094,13 @@ func videoDurationAllowed(value VideoDurationConfig, seconds int) bool {
 		return containsInt(value.Values, seconds)
 	}
 	return seconds >= value.Min && seconds <= value.Max && value.Step > 0 && (seconds-value.Min)%value.Step == 0
+}
+
+func (value VideoDurationConfig) allowedValues() any {
+	if value.Selection == "enum" {
+		return value.Values
+	}
+	return map[string]int{"min": value.Min, "max": value.Max, "step": value.Step}
 }
 
 // videoDurationSpan 把可选时长归成等差区间：范围声明直接取上下限与步长；多于 3 档的等差枚举也按区间描述，

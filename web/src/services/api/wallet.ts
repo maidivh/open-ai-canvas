@@ -53,7 +53,7 @@ export function totalReservedMicrocredits(account?: Pick<CreditAccount, "reserve
 export type CreditLedgerEntry = {
     id: string;
     userId: string;
-    type: "redeem" | "payment_topup" | "admin_grant" | "consume" | "refund" | "admin_adjustment" | "signup_bonus" | "checkin_bonus" | "referral_commission" | "team_transfer";
+    type: "redeem" | "payment_topup" | "membership_bonus" | "admin_grant" | "consume" | "refund" | "admin_adjustment" | "signup_bonus" | "checkin_bonus" | "referral_commission" | "team_transfer";
     amountMicrocredits: number;
     availableAfterMicrocredits: number;
     reservedAfterMicrocredits: number;
@@ -490,6 +490,8 @@ export type ChannelCatalogDiff = {
     added: string[];
     retained: string[];
     missing: string[];
+    disabled?: string[];
+    unavailable?: string[];
     firstRead: boolean;
     baselineReset: boolean;
     readAt: string;
@@ -532,6 +534,10 @@ export function createAdminChannelModel(channelId: string, input: ChannelModelMu
 
 export function updateAdminChannelModel(channelId: string, id: string, input: ChannelModelMutation) {
     return http.patch<{ model: ChannelModel }>(`/admin/channels/${encodeURIComponent(channelId)}/models/${encodeURIComponent(id)}`, input);
+}
+
+export function saveDisplayGroupModelOrder(group: string, ids: string[], expected: Record<string, number>) {
+    return http.put<{ saved: boolean }>("/admin/channel-models/group-order", { group, ids, expected });
 }
 
 export function updateAdminChannelModelSort(channelId: string, id: string, sortOrder: number) {
@@ -604,6 +610,7 @@ export type BatchChannelModelChanges = {
     protocolRelease?: string;
     displayName?: string;
     description?: string;
+    icon?: string;
     enabled?: boolean;
     /** 价格档的“可供用户使用”开关，应用于全部价格档，与模型启用独立。 */
     pricingEnabled?: boolean;

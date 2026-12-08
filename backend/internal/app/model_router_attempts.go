@@ -183,6 +183,9 @@ func (s *Service) switchTaskToNextRoute(task *model.Task, attempts []model.Route
 	if err := json.Unmarshal([]byte(decrypted), &input); err != nil {
 		return nil, BadAuthRequest("任务输入格式无效，无法恢复模型服务")
 	}
+	if metadata, _ := input["metadata"].(map[string]any); metadataString(metadata, "videoDraftProviderTaskId") != "" {
+		return nil, ModelRouteUnavailable("原样片的渠道暂不可用，请稍后重试")
+	}
 	logicalModel, err := s.repo.LogicalModel(task.LogicalModelID)
 	if err != nil {
 		return nil, err
@@ -408,9 +411,11 @@ func (s *Service) prepareTaskRetryModel(task *model.Task, input map[string]any) 
 		if err != nil {
 			return err
 		}
-		return s.bindTaskRetryInput(task, input, nil)
+		return s.bindTaskRetryInput(task, input, nil, "")
 	}
 	intent := ModelRequestIntentFromTaskInput(input, task.Type, task.Operation)
+	metadata, _ := input["metadata"].(map[string]any)
+	requiredRouteID := metadataString(metadata, "videoDraftRouteId")
 	logicalModel, err := s.repo.LogicalModel(task.LogicalModelID)
 	if err != nil {
 		return err
@@ -424,24 +429,37 @@ func (s *Service) prepareTaskRetryModel(task *model.Task, input map[string]any) 
 		if access, err = s.userGroupAccess(task.UserID); err != nil {
 			return err
 		}
-		routed, err = s.ResolveLogicalModel(access, task.LogicalModelID, intent)
+		routed, err = s.resolveLogicalModel(access, task.LogicalModelID, intent, requiredRouteID)
 	}
 	if err != nil {
 		return err
 	}
 	input = applyRoutedProviderSelection(input, routed)
+	if err := s.bindTaskRetryInput(task, input, &routed.ChannelModel, requiredRouteID); err != nil {
+		return err
+	}
 	task.LogicalModelRevisionID = routed.Revision.ID
 	task.RouteID = routed.Route.ID
 	task.ChannelModelID = routed.ChannelModel.ID
 	task.Model = routed.LogicalModel.Code
 	task.Provider = "managed"
-	return s.bindTaskRetryInput(task, input, &routed.ChannelModel)
+	return nil
 }
 
-func (s *Service) bindTaskRetryInput(task *model.Task, input map[string]any, selected *model.ChannelModel) error {
+func (s *Service) bindTaskRetryInput(task *model.Task, input map[string]any, selected *model.ChannelModel, requiredRouteID string) error {
+	previousBinding := task.ProtocolBindingJSON
 	binding, err := s.captureTaskProtocolBinding(input, selected)
 	if err != nil {
 		return err
+	}
+	if requiredRouteID != "" {
+		original, err := decodeTaskProtocolBinding(previousBinding)
+		if err != nil {
+			return err
+		}
+		if err := requireSameVideoDraftBinding(original, task.ProtocolBindingJSON); err != nil {
+			return err
+		}
 	}
 	if err := s.ValidateTaskCapability(input); err != nil {
 		return err

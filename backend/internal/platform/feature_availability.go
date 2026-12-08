@@ -29,7 +29,20 @@ const (
 	FeatureVideoWorkbench        = "videoWorkbench"
 	FeatureEcommerce             = "ecommerce"
 	FeatureEcommerceVideo        = "ecommerceVideo"
+
+	HomeHallModeInspirations = "inspirations"
+	HomeHallModeDiscover     = "discover"
+	HomeHallModeBoth         = "both"
 )
+
+func IsValidHomeHallMode(mode string) bool {
+	switch strings.TrimSpace(mode) {
+	case HomeHallModeInspirations, HomeHallModeDiscover, HomeHallModeBoth:
+		return true
+	default:
+		return false
+	}
+}
 
 type FeatureAvailability struct {
 	WalletMode                   string `json:"walletMode,omitempty"`
@@ -49,6 +62,7 @@ type FeatureAvailability struct {
 	VideoWorkbenchEnabled        bool   `json:"videoWorkbenchEnabled"`
 	EcommerceEnabled             bool   `json:"ecommerceEnabled"`
 	EcommerceVideoEnabled        bool   `json:"ecommerceVideoEnabled"`
+	HomeHallMode                 string `json:"homeHallMode"`
 }
 
 type PublicFeatureAvailability struct {
@@ -77,6 +91,7 @@ func DefaultFeatureAvailability() FeatureAvailability {
 		VideoWorkbenchEnabled:        false,
 		EcommerceEnabled:             false,
 		EcommerceVideoEnabled:        false,
+		HomeHallMode:                 HomeHallModeInspirations,
 	}
 }
 
@@ -132,6 +147,16 @@ func (s *Service) UpdateFeatureAvailability(actor *model.User, value FeatureAvai
 	}
 	value.WalletMode = ""
 	value.RechargeURL = ""
+	if strings.TrimSpace(value.HomeHallMode) == "" {
+		value.HomeHallMode = before.HomeHallMode
+		if !IsValidHomeHallMode(value.HomeHallMode) {
+			value.HomeHallMode = HomeHallModeInspirations
+		}
+	} else if !IsValidHomeHallMode(value.HomeHallMode) {
+		return nil, kernel.BadAuthRequest("首页发现板块模式无效")
+	} else {
+		value.HomeHallMode = strings.TrimSpace(value.HomeHallMode)
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
@@ -154,6 +179,10 @@ func (s *Service) FeatureEnabled(feature string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return value.Enabled(feature)
+}
+
+func (value FeatureAvailability) Enabled(feature string) (bool, error) {
 	switch feature {
 	case FeatureShortDrama:
 		return value.ShortDramaEnabled, nil
@@ -247,6 +276,9 @@ func (s *Service) readFeatureAvailability() (*model.SystemSetting, FeatureAvaila
 	}
 	value.WalletMode = ""
 	value.RechargeURL = ""
+	if !IsValidHomeHallMode(value.HomeHallMode) {
+		value.HomeHallMode = HomeHallModeInspirations
+	}
 	return setting, value, nil
 }
 

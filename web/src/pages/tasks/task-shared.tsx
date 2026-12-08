@@ -28,9 +28,16 @@ export function taskAttentionReason(task: GenerationTask) {
     return task.stage || translate("library.tasks.shared.failedOpenDetail");
 }
 
+export function taskDistinctFailureDetail(task: GenerationTask) {
+    const reason = taskAttentionReason(task).trim();
+    if (reason === task.status || reason === generationTaskStatusLabel(task)) return "";
+    if (task.status === "cancelled" && !task.providerCancelStatus && reason === translate("library.tasks.cancel.cancelled")) return "";
+    if (task.status === "failed" && !task.error && !task.mediaStage && reason === translate("library.tasks.shared.failedOpenDetail")) return "";
+    return reason;
+}
+
 export function providerCancelStatusLabel(task: Pick<GenerationTask, "providerCancelStatus" | "providerCancelError" | "billing">) {
     const refunded = task.billing?.status === "refunded" && task.billing.refundedMicrocredits > 0;
-    if (task.providerCancelStatus === "requested") return translate("library.tasks.cancel.requested");
     if (task.providerCancelStatus === "confirmed") return translate(refunded ? "library.tasks.cancel.confirmed" : "library.tasks.cancel.confirmedWithoutRefund");
     if (task.providerCancelStatus === "uncertain") {
         if (task.billing?.status === "settled") return translate("library.tasks.cancel.uncertainSettled");

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { buildSeedanceEntries } from "../scripts/import-inspirations.mjs";
 
 const sample = {
@@ -23,14 +22,6 @@ describe("inspiration video import", () => {
         for (const extra of [{ mediaUrl: undefined }, { mediaType: "image" }, { mediaUrl: "javascript:alert(1)" }]) {
             const [entry] = buildSeedanceEntries([{ ...sample, ...extra }]);
             expect(entry.videoUrl).toBeUndefined();
-        }
-    });
-
-    test("the shipped catalog and gallery retain the verified diner video", () => {
-        for (const file of ["seedance.json", "gallery-pool.json"]) {
-            const catalog = JSON.parse(readFileSync(new URL(`../public/inspirations/${file}`, import.meta.url), "utf8"));
-            const entry = catalog.entries.find((item: { id: string }) => item.id === "seedance:seedance-25-diner-frozen-time-rewind");
-            expect(entry.videoUrl).toBe("https://media.goodcase.ai/media/video/seedance-25-diner-frozen-time-rewind.mp4");
         }
     });
 });

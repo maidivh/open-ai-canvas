@@ -147,6 +147,7 @@ func run(ctx context.Context) error {
 	// 小洞 SSO：这里只装配数据库、原生登录和 HTTP 能力并注册路由。
 	// 核心模块及配置说明集中在 backend/internal/integrations/cloooud/（从 README.md 开始）。
 	cloooud.RegisterRoutes(api, cloooud.New(db, svc.CloooudHost()), handler.CloooudHTTPHost())
+	handler.RegisterSiteMetadataRoutes(r, svc)
 	r.NoRoute(handler.SystemProxyNoRouteHandler(svc))
 
 	listener, err := net.Listen("tcp", addr)
